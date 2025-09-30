@@ -1,0 +1,884 @@
+-- RezyPX Hub — Optimized version (less laggy, same features)
+local ok, Rayfield = pcall(function()
+    return loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+end)
+if not ok or not Rayfield then
+    warn("Failed to load Rayfield. Aborting.")
+    return
+end
+
+local Window = Rayfield:CreateWindow({
+    Name = "RezyPX Hub",
+    Icon = 0,
+    LoadingTitle = "RezyPX Hub Interface",
+    LoadingSubtitle = "by RezyPX",
+    ShowText = "RezyPX",
+    Theme = "Ocean",
+    ToggleUIKeybind = "K",
+    DisableRayfieldPrompts = true,
+    DisableBuildWarnings = false,
+    ConfigurationSaving = { Enabled = false },
+    Discord = { Enabled = true, Invite = "zt5nbHen7H", RememberJoins = false },
+    KeySystem = false
+})
+
+-- services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+local UserInputService = game:GetService("UserInputService")
+
+-- safe drawing factory
+local function safeNew(typeName)
+    local success, obj = pcall(function() return Drawing.new(typeName) end)
+    if success and obj then return obj end
+    return nil
+end
+
+-- small helper clamp
+local function clamp(v, a, b) if v < a then return a elseif v > b then return b else return v end end
+
+-- ===================================================================
+-- UI - Main Tab (movement, fly, etc)
+-- ===================================================================
+local MainTab = Window:CreateTab("Main", nil)
+MainTab:CreateSection("Movement")
+
+-- Walkspeed
+MainTab:CreateSlider({
+    Name = "Walkspeed",
+    Range = {16, 300},
+    Increment = 1,
+    Suffix = "Speed",
+    CurrentValue = 16,
+    Flag = "Slider1",
+    Callback = function(Value)
+        local char = LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then hum.WalkSpeed = Value end
+        end
+    end
+})
+
+-- ===================================================================
+-- Fly (BodyVelocity + BodyGyro) unchanged behavior, same API
+-- ===================================================================
+local Fly = {
+    Enabled = false,
+    Speed = 50,
+    BV = nil,
+    BG = nil,
+    Conn = nil,
+    ctrl = {f=0,b=0,l=0,r=0,u=0,d=0}
+}
+
+do
+    UserInputService.InputBegan:Connect(function(input, gpe)
+        if gpe then return end
+        local kc = input.KeyCode
+        if kc == Enum.KeyCode.W then Fly.ctrl.f = 1 end
+        if kc == Enum.KeyCode.S then Fly.ctrl.b = -1 end
+        if kc == Enum.KeyCode.A then Fly.ctrl.l = -1 end
+        if kc == Enum.KeyCode.D then Fly.ctrl.r = 1 end
+        if kc == Enum.KeyCode.E then Fly.ctrl.u = 1 end
+        if kc == Enum.KeyCode.Q then Fly.ctrl.d = -1 end
+    end)
+    UserInputService.InputEnded:Connect(function(input, gpe)
+        if gpe then return end
+        local kc = input.KeyCode
+        if kc == Enum.KeyCode.W then Fly.ctrl.f = 0 end
+        if kc == Enum.KeyCode.S then Fly.ctrl.b = 0 end
+        if kc == Enum.KeyCode.A then Fly.ctrl.l = 0 end
+        if kc == Enum.KeyCode.D then Fly.ctrl.r = 0 end
+        if kc == Enum.KeyCode.E then Fly.ctrl.u = 0 end
+        if kc == Enum.KeyCode.Q then Fly.ctrl.d = 0 end
+    end)
+end
+
+local function enableFly()
+    if Fly.Enabled then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return end
+
+    Fly.Enabled = true
+    hum.PlatformStand = true
+
+    Fly.BG = Instance.new("BodyGyro")
+    Fly.BG.P = 9e4
+    Fly.BG.MaxTorque = Vector3.new(9e9,9e9,9e9)
+    Fly.BG.CFrame = hrp.CFrame
+    Fly.BG.Parent = hrp
+
+    Fly.BV = Instance.new("BodyVelocity")
+    Fly.BV.MaxForce = Vector3.new(9e9,9e9,9e9)
+    Fly.BV.Velocity = Vector3.new(0,0,0)
+    Fly.BV.Parent = hrp
+
+    -- use RenderStepped for smooth physics updates for this feature only
+    Fly.Conn = RunService.RenderStepped:Connect(function()
+        if not Fly.Enabled then return end
+        local move = (Camera.CFrame.LookVector * (Fly.ctrl.f + Fly.ctrl.b)
+                    + Camera.CFrame.RightVector * (Fly.ctrl.r + Fly.ctrl.l)
+                    + Vector3.new(0, Fly.ctrl.u + Fly.ctrl.d, 0))
+        if move.Magnitude > 0 then move = move.Unit end
+        if Fly.BV then Fly.BV.Velocity = move * Fly.Speed end
+        if Fly.BG then Fly.BG.CFrame = Camera.CFrame end
+    end)
+end
+
+local function disableFly()
+    if not Fly.Enabled then return end
+    Fly.Enabled = false
+    if Fly.Conn then Fly.Conn:Disconnect() Fly.Conn = nil end
+    if Fly.BV then Fly.BV:Destroy() Fly.BV = nil end
+    if Fly.BG then Fly.BG:Destroy() Fly.BG = nil end
+    local char = LocalPlayer.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.PlatformStand = false end
+    end
+end
+
+MainTab:CreateToggle({
+    Name = "Fly",
+    CurrentValue = false,
+    Flag = "FlyToggle",
+    Callback = function(Value)
+        if Value then enableFly() else disableFly() end
+    end
+})
+
+MainTab:CreateSlider({
+    Name = "Fly Speed",
+    Range = {10,300},
+    Increment = 1,
+    Suffix = "Speed",
+    CurrentValue = Fly.Speed,
+    Flag = "FlySpeed",
+    Callback = function(Value) Fly.Speed = Value end
+})
+
+-- ===================================================================
+-- Centralized drawing/ESP management (optimized)
+-- - throttle heavy ops to espUpdateInterval
+-- - cache per-player parts when character spawns
+-- ===================================================================
+local DrawingSupported = (pcall(function() return Drawing.new end))
+local ESP = {
+    Enabled = false,
+    Objects = {}, -- player -> {Box, Label}
+    CharParts = {}, -- player -> cached visible parts list
+    Conns = {}, -- player -> connections to character events
+    Conn = nil, -- central update connection
+    espUpdateInterval = 1/20, -- 20 Hz; adjustable for perf
+    lastESPUpdate = 0,
+}
+
+local function makeDrawingBox()
+    local sq = safeNew("Square")
+    if sq then
+        pcall(function()
+            sq.Thickness = 2
+            sq.Filled = false
+            sq.Color = Color3.fromRGB(255,0,0)
+            sq.Visible = false
+            sq.ZIndex = 2
+        end)
+    end
+    return sq
+end
+
+local function makeDrawingLabel()
+    local t = safeNew("Text")
+    if t then
+        pcall(function()
+            t.Size = 16
+            t.Color = Color3.fromRGB(255,255,255)
+            t.Center = true
+            t.Outline = true
+            t.Visible = false
+            t.ZIndex = 3
+        end)
+    end
+    return t
+end
+
+local function createESPObject(player)
+    if player == LocalPlayer then return end
+    if ESP.Objects[player] then return end
+    local box = DrawingSupported and makeDrawingBox() or nil
+    local label = DrawingSupported and makeDrawingLabel() or nil
+    ESP.Objects[player] = {Box = box, Label = label}
+end
+
+local function destroyESPObject(player)
+    local data = ESP.Objects[player]
+    if not data then return end
+    if data.Box then pcall(function() data.Box:Remove() end) end
+    if data.Label then pcall(function() data.Label:Remove() end) end
+    ESP.Objects[player] = nil
+end
+
+-- cache visible parts for a character (call when character added or descendant changed)
+local function cacheVisiblePartsForPlayer(player)
+    local char = player.Character
+    if not char then
+        ESP.CharParts[player] = nil
+        return
+    end
+    local parts = {}
+    for _, obj in ipairs(char:GetDescendants()) do
+        if obj:IsA("BasePart") and obj.Transparency < 1 and obj:IsDescendantOf(workspace) then
+            table.insert(parts, obj)
+        end
+    end
+    ESP.CharParts[player] = parts
+end
+
+-- setup char listeners to maintain cache cheaply
+local function ensurePlayerListeners(player)
+    if ESP.Conns[player] then return end
+    local conns = {}
+    local function onCharAdded(char)
+        cacheVisiblePartsForPlayer(player)
+        -- also listen for descendant changes that might significantly affect bounding box
+        conns.desc = char.DescendantAdded:Connect(function() cacheVisiblePartsForPlayer(player) end)
+        conns.descR = char.DescendantRemoving:Connect(function() cacheVisiblePartsForPlayer(player) end)
+    end
+    conns.add = player.CharacterAdded:Connect(onCharAdded)
+    if player.Character then onCharAdded(player.Character) end
+    conns.rem = player.CharacterRemoving:Connect(function() ESP.CharParts[player] = nil end)
+    ESP.Conns[player] = conns
+end
+
+local function teardownPlayerListeners(player)
+    local conns = ESP.Conns[player]
+    if not conns then return end
+    for k,v in pairs(conns) do
+        if v and typeof(v.Disconnect) == "function" then
+            pcall(function() v:Disconnect() end)
+        end
+    end
+    ESP.Conns[player] = nil
+end
+
+-- bounding box from cached parts (fast)
+local function getPartsBoundingBoxFromCache(parts)
+    if not parts or #parts == 0 then return nil end
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local onScreen = false
+    for _, part in ipairs(parts) do
+        local ok, pos, vis = pcall(function() return Camera:WorldToViewportPoint(part.Position) end)
+        if ok and pos then
+            if vis then onScreen = true end
+            minX = math.min(minX, pos.X)
+            minY = math.min(minY, pos.Y)
+            maxX = math.max(maxX, pos.X)
+            maxY = math.max(maxY, pos.Y)
+        end
+    end
+    if not onScreen then return nil end
+    return Vector2.new(minX, minY), Vector2.new(maxX, maxY)
+end
+
+-- main ESP update (throttled)
+local function updateESP(now)
+    -- called only at limited rate
+    for player, data in pairs(ESP.Objects) do
+        local box, label = data.Box, data.Label
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if char and hum and hum.Health > 0 and (box or label) then
+            local parts = ESP.CharParts[player] or (function() local t = {}; for _,obj in ipairs(char:GetDescendants()) do if obj:IsA("BasePart") and obj.Transparency<1 then table.insert(t,obj) end end return t end)()
+            local topLeft, bottomRight = getPartsBoundingBoxFromCache(parts)
+            if topLeft and bottomRight then
+                local width = bottomRight.X - topLeft.X
+                local height = bottomRight.Y - topLeft.Y
+                if box then
+                    pcall(function()
+                        box.Position = topLeft
+                        box.Size = Vector2.new(width, height)
+                        box.Visible = ESP.Enabled
+                    end)
+                end
+                if label then
+                    local myHRP = LocalPlayer.Character and (LocalPlayer.Character:FindFirstChild("HumanoidRootPart") or LocalPlayer.Character.PrimaryPart)
+                    local theirRoot = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+                    local dist = 0
+                    if myHRP and theirRoot then dist = math.floor((theirRoot.Position - myHRP.Position).Magnitude) end
+                    pcall(function()
+                        label.Text = string.format("%s | %dm", player.Name, dist)
+                        label.Position = Vector2.new(topLeft.X + width/2, topLeft.Y - 15)
+                        label.Visible = ESP.Enabled
+                    end)
+                end
+            else
+                if box then pcall(function() box.Visible = false end) end
+                if label then pcall(function() label.Visible = false end) end
+            end
+        else
+            if box then pcall(function() box.Visible = false end) end
+            if label then pcall(function() label.Visible = false end) end
+        end
+    end
+end
+
+function ESP.Enable()
+    if ESP.Enabled then return end
+    ESP.Enabled = true
+    -- create objects and listeners
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            createESPObject(p)
+            ensurePlayerListeners(p)
+        end
+    end
+    -- player join/remove handling
+    ESP.playerAddedConn = Players.PlayerAdded:Connect(function(p)
+        if ESP.Enabled and p ~= LocalPlayer then
+            createESPObject(p)
+            ensurePlayerListeners(p)
+        end
+    end)
+    ESP.playerRemovingConn = Players.PlayerRemoving:Connect(function(p)
+        destroyESPObject(p)
+        teardownPlayerListeners(p)
+    end)
+    -- central update loop (throttled)
+    ESP.lastESPUpdate = 0
+    if ESP.Conn then ESP.Conn:Disconnect() end
+    ESP.Conn = RunService.Heartbeat:Connect(function(dt)
+        ESP.lastESPUpdate = ESP.lastESPUpdate + dt
+        if ESP.lastESPUpdate >= ESP.espUpdateInterval then
+            ESP.lastESPUpdate = 0
+            -- safe call
+            pcall(updateESP, tick())
+        end
+    end)
+end
+
+function ESP.Disable()
+    if not ESP.Enabled then return end
+    ESP.Enabled = false
+    if ESP.Conn then ESP.Conn:Disconnect() ESP.Conn = nil end
+    if ESP.playerAddedConn then ESP.playerAddedConn:Disconnect() ESP.playerAddedConn = nil end
+    if ESP.playerRemovingConn then ESP.playerRemovingConn:Disconnect() ESP.playerRemovingConn = nil end
+    for p,_ in pairs(ESP.Objects) do destroyESPObject(p); teardownPlayerListeners(p) end
+    ESP.Objects = {}
+    ESP.CharParts = {}
+    ESP.Conns = {}
+end
+
+MainTab:CreateToggle({
+    Name = "ESP",
+    CurrentValue = false,
+    Flag = "ESPToggle",
+    Callback = function(Value) if Value then ESP.Enable() else ESP.Disable() end end
+})
+
+-- ===================================================================
+-- Aimbot: throttled targeting, keeps same functionality
+-- ===================================================================
+local Aimbot = {
+    Enabled = false,
+    TargetPart = "Head",
+    FOV = 120,
+    Conn = nil,
+    aimInterval = 1/120, -- high frequency for feel; adjust if needed
+}
+
+-- FOV circle
+local FOVCircle = safeNew("Circle")
+if FOVCircle then
+    pcall(function()
+        FOVCircle.Radius = Aimbot.FOV
+        FOVCircle.Color = Color3.fromRGB(255,255,255)
+        FOVCircle.Thickness = 2
+        FOVCircle.Filled = false
+        FOVCircle.NumSides = 100
+        FOVCircle.Visible = false
+    end)
+end
+
+-- keep circle centered (low cost)
+RunService.Heartbeat:Connect(function()
+    if FOVCircle then
+        local vs = Camera.ViewportSize
+        pcall(function() FOVCircle.Position = Vector2.new(vs.X/2, vs.Y/2) end)
+    end
+end)
+
+MainTab:CreateSlider({
+    Name = "FOV Size",
+    Range = {50, 500},
+    Increment = 1,
+    Suffix = "px",
+    CurrentValue = Aimbot.FOV,
+    Flag = "FOVSlider",
+    Callback = function(Value)
+        Aimbot.FOV = Value
+        if FOVCircle then pcall(function() FOVCircle.Radius = Value end) end
+    end
+})
+
+local function getClosestInFOV()
+    local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+    local closest = nil
+    local closestDist = Aimbot.FOV
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local char = player.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local part = char and char:FindFirstChild(Aimbot.TargetPart)
+            if char and hum and hum.Health > 0 and part then
+                local pos, vis = Camera:WorldToViewportPoint(part.Position)
+                if vis then
+                    local d = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                    if d <= Aimbot.FOV and d < closestDist then
+                        closestDist = d
+                        closest = player
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+local function startAimbot()
+    if Aimbot.Conn then return end
+    Aimbot.Conn = RunService.Heartbeat:Connect(function(dt)
+        if not Aimbot.Enabled then return end
+        -- check mouse buttons outside heavy loops
+        local rightDown = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        local leftDown  = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+        if not (rightDown or leftDown) then return end
+        local target = getClosestInFOV()
+        if target and target.Character then
+            local tp = target.Character:FindFirstChild(Aimbot.TargetPart) or target.Character:FindFirstChild("HumanoidRootPart")
+            if tp and Camera then
+                -- instant snap to target
+                local camCF = Camera.CFrame
+                Camera.CFrame = CFrame.new(camCF.Position, tp.Position)
+            end
+        end
+    end)
+end
+
+local function stopAimbot()
+    if Aimbot.Conn then Aimbot.Conn:Disconnect() Aimbot.Conn = nil end
+end
+
+MainTab:CreateToggle({
+    Name = "Aimbot",
+    CurrentValue = false,
+    Flag = "AimbotToggle",
+    Callback = function(Value)
+        Aimbot.Enabled = Value
+        if FOVCircle then pcall(function() FOVCircle.Visible = Value end) end
+        if Value then startAimbot() else stopAimbot() end
+    end
+})
+
+-- ===================================================================
+-- Trident Tab (boxes-only ESP) optimized - caches models & parts
+-- ===================================================================
+local TridentTab = Window:CreateTab("Trident Survival", nil)
+TridentTab:CreateSection("Trident Visuals And Aimbot")
+
+local Trident = {
+    ESPEnabled = false,
+    AimbotEnabled = false,
+    Boxes = {}, -- model -> {Box}
+    ModelPartsCache = {}, -- model -> parts list
+    ModelHumanoidCache = {}, -- model -> humanoid (if any)
+    ModelListeners = {}, -- for child added/removed
+    FOV = 150,
+    Smoothness = 0,
+    FOVCircle = nil,
+}
+
+Trident.FOVCircle = safeNew("Circle")
+if Trident.FOVCircle then
+    pcall(function()
+        Trident.FOVCircle.Radius = Trident.FOV
+        Trident.FOVCircle.Color = Color3.fromRGB(255,255,255)
+        Trident.FOVCircle.Thickness = 2
+        Trident.FOVCircle.Filled = false
+        Trident.FOVCircle.NumSides = 100
+        Trident.FOVCircle.Visible = false
+    end)
+end
+
+local function makeTridentBox()
+    local s = safeNew("Square")
+    if s then
+        pcall(function()
+            s.Thickness = 2
+            s.Filled = false
+            s.Color = Color3.fromRGB(255,0,0)
+            s.Visible = false
+            s.ZIndex = 2
+        end)
+    end
+    return s
+end
+
+local function cacheModelParts(model)
+    if not model then return end
+    local parts = {}
+    for _, child in ipairs(model:GetDescendants()) do
+        if child:IsA("BasePart") and child.Transparency < 1 then
+            table.insert(parts, child)
+        end
+    end
+    Trident.ModelPartsCache[model] = parts
+    -- cache humanoid if present
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("Humanoid") then
+            Trident.ModelHumanoidCache[model] = d
+            break
+        end
+    end
+end
+
+local function ensureModelListener(model)
+    if Trident.ModelListeners[model] then return end
+    local conns = {}
+    conns.add = model.ChildAdded:Connect(function() cacheModelParts(model) end)
+    conns.rem = model.ChildRemoved:Connect(function() cacheModelParts(model) end)
+    conns.desc = model.DescendantAdded:Connect(function() cacheModelParts(model) end)
+    conns.descR = model.DescendantRemoving:Connect(function() cacheModelParts(model) end)
+    Trident.ModelListeners[model] = conns
+end
+
+local function teardownModelListener(model)
+    local conns = Trident.ModelListeners[model]
+    if not conns then return end
+    for _, v in pairs(conns) do pcall(function() v:Disconnect() end) end
+    Trident.ModelListeners[model] = nil
+end
+
+local function createTridentBox(model)
+    if Trident.Boxes[model] then return end
+    local box = makeTridentBox()
+    Trident.Boxes[model] = {Box = box}
+    cacheModelParts(model)
+    ensureModelListener(model)
+end
+
+local function removeTridentBox(model)
+    local data = Trident.Boxes[model]
+    if not data then return end
+    if data.Box then pcall(function() data.Box:Remove() end) end
+    Trident.Boxes[model] = nil
+    Trident.ModelPartsCache[model] = nil
+    Trident.ModelHumanoidCache[model] = nil
+    teardownModelListener(model)
+end
+
+local function getModelBoundsFromCache(parts)
+    if not parts or #parts == 0 then return nil end
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local onScreen = false
+    for _, part in ipairs(parts) do
+        local cf, size = part.CFrame, part.Size
+        for xi = -1, 1, 2 do
+            for yi = -1, 1, 2 do
+                for zi = -1, 1, 2 do
+                    local worldPos = (cf * CFrame.new(size.X/2 * xi, size.Y/2 * yi, size.Z/2 * zi)).p
+                    local screenPos, vis = Camera:WorldToViewportPoint(worldPos)
+                    if screenPos then
+                        if vis then onScreen = true end
+                        minX = math.min(minX, screenPos.X)
+                        minY = math.min(minY, screenPos.Y)
+                        maxX = math.max(maxX, screenPos.X)
+                        maxY = math.max(maxY, screenPos.Y)
+                    end
+                end
+            end
+        end
+    end
+    if not onScreen then return nil end
+    return Vector2.new(minX, minY), Vector2.new(maxX, maxY)
+end
+
+-- central Trident update (throttled together with ESP main loop)
+local tridentLast = 0
+local tridentInterval = 1/20 -- 20Hz
+
+local TridentAimbotConn = nil
+local function getClosestRigInFOV()
+    local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+    local best, bestDist = nil, Trident.FOV
+    for mdl, _ in pairs(Trident.Boxes) do
+        if mdl and mdl.Parent and mdl:FindFirstChild("Head") then
+            local head = mdl.Head
+            local pos, vis = Camera:WorldToViewportPoint(head.Position)
+            if pos and vis then
+                local d = (Vector2.new(pos.X,pos.Y) - center).Magnitude
+                if d <= Trident.FOV and d < bestDist then
+                    bestDist = d
+                    best = mdl
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function startTridentAimbot()
+    if TridentAimbotConn then return end
+    TridentAimbotConn = RunService.Heartbeat:Connect(function()
+        if not Trident.AimbotEnabled then return end
+        if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+        local target = getClosestRigInFOV()
+        if target and target:FindFirstChild("Head") then
+            local head = target.Head
+            if head then
+                if Trident.Smoothness and Trident.Smoothness > 0 then
+                    local camCF = Camera.CFrame
+                    local desired = CFrame.new(camCF.Position, head.Position)
+                    Camera.CFrame = camCF:Lerp(desired, clamp(Trident.Smoothness,0,0.99))
+                else
+                    Camera.CFrame = CFrame.new(Camera.CFrame.Position, head.Position)
+                end
+            end
+        end
+    end)
+end
+
+local function stopTridentAimbot()
+    if TridentAimbotConn then TridentAimbotConn:Disconnect() TridentAimbotConn = nil end
+end
+
+-- apply and update Trident boxes from combined heartbeat loop (no separate RenderStepped)
+local function tridentUpdate(now, dt)
+    tridentLast = tridentLast + dt
+    if tridentLast < tridentInterval then return end
+    tridentLast = 0
+    -- ensure FOV circle centered
+    if Trident.FOVCircle then
+        pcall(function()
+            local vs = Camera.ViewportSize
+            Trident.FOVCircle.Position = Vector2.new(vs.X/2, vs.Y/2)
+            Trident.FOVCircle.Radius = Trident.FOV
+        end)
+    end
+    -- detect new models (cheap: check top-level workspace children periodically)
+    for _, mdl in ipairs(workspace:GetChildren()) do
+        if mdl:IsA("Model") and mdl:FindFirstChild("Head") and not Trident.Boxes[mdl] then
+            createTridentBox(mdl)
+        end
+    end
+    -- update boxes
+    for mdl, data in pairs(Trident.Boxes) do
+        if not (mdl and mdl.Parent and mdl:FindFirstChild("Head")) then
+            removeTridentBox(mdl)
+        else
+            local parts = Trident.ModelPartsCache[mdl]
+            if not parts then cacheModelParts(mdl); parts = Trident.ModelPartsCache[mdl] end
+            local tl, br = getModelBoundsFromCache(parts)
+            if tl and br then
+                local w, h = br.X - tl.X, br.Y - tl.Y
+                pcall(function()
+                    data.Box.Position = tl
+                    data.Box.Size = Vector2.new(w, h)
+                    data.Box.Visible = Trident.ESPEnabled
+                end)
+            else
+                pcall(function() data.Box.Visible = false end)
+            end
+        end
+    end
+end
+
+-- UI controls for Trident
+TridentTab:CreateToggle({
+    Name = "Trident ESP",
+    CurrentValue = false,
+    Flag = "TridentESPFlag",
+    Callback = function(val)
+        Trident.ESPEnabled = val
+        if Trident.FOVCircle then pcall(function() Trident.FOVCircle.Visible = Trident.AimbotEnabled and Trident.ESPEnabled end) end
+    end
+})
+
+TridentTab:CreateToggle({
+    Name = "Trident Aimbot (hold RightClick)",
+    CurrentValue = false,
+    Flag = "TridentAimbotFlag",
+    Callback = function(val)
+        Trident.AimbotEnabled = val
+        if Trident.FOVCircle then pcall(function() Trident.FOVCircle.Visible = val end) end
+        if val then startTridentAimbot() else stopTridentAimbot() end
+    end
+})
+
+TridentTab:CreateSlider({
+    Name = "FOV Size",
+    Range = {50, 600},
+    Increment = 1,
+    Suffix = "px",
+    CurrentValue = Trident.FOV,
+    Flag = "TridentFOV",
+    Callback = function(v) Trident.FOV = v; if Trident.FOVCircle then pcall(function() Trident.FOVCircle.Radius = v end) end end
+})
+
+TridentTab:CreateSlider({
+    Name = "Aim Smoothness",
+    Range = {0, 0.99},
+    Increment = 0.01,
+    Suffix = "",
+    CurrentValue = Trident.Smoothness,
+    Flag = "TridentSmooth",
+    Callback = function(v) Trident.Smoothness = v end
+})
+
+-- ===================================================================
+-- Optimized Trident Hitbox Expander + Transparency (apply only when toggled or slider changes)
+-- ===================================================================
+Trident.HitboxEnabled = false
+Trident.HitboxScale = 2
+Trident.HitboxTransparency = 0
+Trident.OriginalSizes = {}
+Trident.OriginalTransparency = {}
+
+local function applyHitbox(model)
+    if not model then return end
+    local head = model:FindFirstChild("Head")
+    if head and head:IsA("BasePart") then
+        if not Trident.OriginalSizes[model] then Trident.OriginalSizes[model] = head.Size end
+        if not Trident.OriginalTransparency[model] then Trident.OriginalTransparency[model] = head.Transparency end
+        -- scale relative to original if stored, otherwise use Vector3.new(scale)
+        local orig = Trident.OriginalSizes[model]
+        if orig then
+            head.Size = Vector3.new(orig.X * Trident.HitboxScale, orig.Y * Trident.HitboxScale, orig.Z * Trident.HitboxScale)
+        else
+            head.Size = Vector3.new(Trident.HitboxScale, Trident.HitboxScale, Trident.HitboxScale)
+        end
+        head.Transparency = Trident.HitboxTransparency
+    end
+end
+
+local function restoreHitbox(model)
+    if not model then return end
+    local head = model:FindFirstChild("Head")
+    if head and head:IsA("BasePart") then
+        if Trident.OriginalSizes[model] then
+            head.Size = Trident.OriginalSizes[model]
+            Trident.OriginalSizes[model] = nil
+        end
+        if Trident.OriginalTransparency[model] then
+            head.Transparency = Trident.OriginalTransparency[model]
+            Trident.OriginalTransparency[model] = nil
+        end
+    end
+end
+
+local function applyHitboxToAll()
+    for mdl,_ in pairs(Trident.Boxes) do
+        applyHitbox(mdl)
+    end
+end
+local function restoreHitboxToAll()
+    for mdl,_ in pairs(Trident.Boxes) do
+        restoreHitbox(mdl)
+    end
+end
+
+TridentTab:CreateToggle({
+    Name = "Hitbox Expander",
+    CurrentValue = false,
+    Flag = "TridentHitboxToggle",
+    Callback = function(val)
+        Trident.HitboxEnabled = val
+        if val then applyHitboxToAll() else restoreHitboxToAll() end
+    end
+})
+
+TridentTab:CreateSlider({
+    Name = "Head Size",
+    Range = {1,20},
+    Increment = 0.1,
+    Suffix = "x",
+    CurrentValue = Trident.HitboxScale,
+    Flag = "TridentHitboxSize",
+    Callback = function(v)
+        Trident.HitboxScale = v
+        if Trident.HitboxEnabled then applyHitboxToAll() end
+    end
+})
+
+TridentTab:CreateSlider({
+    Name = "Head Transparency",
+    Range = {0,1},
+    Increment = 0.01,
+    Suffix = "",
+    CurrentValue = Trident.HitboxTransparency,
+    Flag = "TridentHitboxTransparency",
+    Callback = function(v)
+        Trident.HitboxTransparency = v
+        if Trident.HitboxEnabled then applyHitboxToAll() end
+    end
+})
+
+-- ===================================================================
+-- Game Scripts tab
+-- ===================================================================
+local ScriptsTab = Window:CreateTab("Game Scripts", nil)
+ScriptsTab:CreateSection("Games")
+ScriptsTab:CreateButton({
+    Name = "Load Trident Survival Script",
+    Callback = function()
+        loadstring(game:HttpGet("https://pastebin.com/raw/GL5tNQXX"))()
+    end
+})
+
+-- ===================================================================
+-- Global heartbeat: drive the throttled updates for ESP + Trident
+-- ===================================================================
+local globalLast = 0
+local globalInterval = 1/60 -- 60Hz central heartbeat; internal modules throttle further
+local globalConn = RunService.Heartbeat:Connect(function(dt)
+    globalLast = globalLast + dt
+    if globalLast < globalInterval then return end
+    globalLast = 0
+    -- run Trident update (it internally throttles)
+    pcall(tridentUpdate, tick(), dt)
+    -- ESP internal update runs on its own connection; no op here
+end)
+
+-- make sure aimbot/trident aimbot drivers are active when appropriate
+-- ESP.Enable() and Disable() will start/stop their own heartbeat.
+
+-- cleanup function
+local function cleanupAll()
+    -- ESP
+    ESP.Disable()
+    -- Trident
+    cleanupTrident = cleanupTrident or nil
+    if cleanupTrident and type(cleanupTrident) == "function" then pcall(cleanupTrident) end
+    stopAimbot()
+    stopTridentAimbot()
+    if globalConn then globalConn:Disconnect() globalConn = nil end
+    if FOVCircle and FOVCircle.Remove then pcall(function() FOVCircle:Remove() end) end
+    if Trident.FOVCircle and Trident.FOVCircle.Remove then pcall(function() Trident.FOVCircle:Remove() end) end
+end
+_G._RezyPX_OptimizedCleanup = cleanupAll
+
+-- final notification
+pcall(function()
+    Rayfield:Notify({
+        Title = "RezyPX Hub (Optimized)",
+        Content = "Loaded — optimized: ESP, Fly (Q/E), Aimbot, FOV, Walkspeed, Trident features.",
+        Duration = 6
+    })
+end)

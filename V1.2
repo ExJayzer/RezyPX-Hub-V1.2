@@ -486,24 +486,22 @@ MainTab:CreateToggle({
     end
 })
 
--- ===================================================================
--- Trident Tab (boxes-only ESP) optimized - caches models & parts
--- ===================================================================
-local TridentTab = Window:CreateTab("Trident Survival", nil)
-TridentTab:CreateSection("Trident Visuals And Aimbot")
+-- ========================================================
+-- Trident-specific Tab: ESP + Aimbot (boxes only)
+-- ========================================================
+local TridentTab = Window:CreateTab("Trident", nil)
+TridentTab:CreateSection("Trident ESP & Aimbot")
 
 local Trident = {
     ESPEnabled = false,
     AimbotEnabled = false,
-    Boxes = {}, -- model -> {Box}
-    ModelPartsCache = {}, -- model -> parts list
-    ModelHumanoidCache = {}, -- model -> humanoid (if any)
-    ModelListeners = {}, -- for child added/removed
+    Boxes = {}, -- model -> Box only
     FOV = 150,
     Smoothness = 0,
     FOVCircle = nil,
 }
 
+-- FOV circle
 Trident.FOVCircle = safeNew("Circle")
 if Trident.FOVCircle then
     pcall(function()
@@ -516,78 +514,44 @@ if Trident.FOVCircle then
     end)
 end
 
-local function makeTridentBox()
-    local s = safeNew("Square")
-    if s then
+-- Create box for a model
+local function createTridentBox(model)
+    if Trident.Boxes[model] then return end
+    local box = safeNew("Square")
+    if box then
         pcall(function()
-            s.Thickness = 2
-            s.Filled = false
-            s.Color = Color3.fromRGB(255,0,0)
-            s.Visible = false
-            s.ZIndex = 2
+            box.Thickness = 2
+            box.Filled = false
+            box.Color = Color3.fromRGB(255,0,0)
+            box.Visible = false
+            box.ZIndex = 2
         end)
     end
-    return s
+    Trident.Boxes[model] = {Box = box}
 end
 
-local function cacheModelParts(model)
-    if not model then return end
+local function removeTridentBox(model)
+    local data = Trident.Boxes[model]
+    if not data then return end
+    pcall(function() if data.Box and data.Box.Remove then data.Box:Remove() end end)
+    Trident.Boxes[model] = nil
+end
+
+-- Get 2D bounds
+local function getModel2DBounds(model)
+    if not model then return nil end
     local parts = {}
     for _, child in ipairs(model:GetDescendants()) do
         if child:IsA("BasePart") and child.Transparency < 1 then
             table.insert(parts, child)
         end
     end
-    Trident.ModelPartsCache[model] = parts
-    -- cache humanoid if present
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("Humanoid") then
-            Trident.ModelHumanoidCache[model] = d
-            break
-        end
-    end
-end
+    if #parts == 0 then return nil end
 
-local function ensureModelListener(model)
-    if Trident.ModelListeners[model] then return end
-    local conns = {}
-    conns.add = model.ChildAdded:Connect(function() cacheModelParts(model) end)
-    conns.rem = model.ChildRemoved:Connect(function() cacheModelParts(model) end)
-    conns.desc = model.DescendantAdded:Connect(function() cacheModelParts(model) end)
-    conns.descR = model.DescendantRemoving:Connect(function() cacheModelParts(model) end)
-    Trident.ModelListeners[model] = conns
-end
-
-local function teardownModelListener(model)
-    local conns = Trident.ModelListeners[model]
-    if not conns then return end
-    for _, v in pairs(conns) do pcall(function() v:Disconnect() end) end
-    Trident.ModelListeners[model] = nil
-end
-
-local function createTridentBox(model)
-    if Trident.Boxes[model] then return end
-    local box = makeTridentBox()
-    Trident.Boxes[model] = {Box = box}
-    cacheModelParts(model)
-    ensureModelListener(model)
-end
-
-local function removeTridentBox(model)
-    local data = Trident.Boxes[model]
-    if not data then return end
-    if data.Box then pcall(function() data.Box:Remove() end) end
-    Trident.Boxes[model] = nil
-    Trident.ModelPartsCache[model] = nil
-    Trident.ModelHumanoidCache[model] = nil
-    teardownModelListener(model)
-end
-
-local function getModelBoundsFromCache(parts)
-    if not parts or #parts == 0 then return nil end
     local minX, minY = math.huge, math.huge
     local maxX, maxY = -math.huge, -math.huge
     local onScreen = false
+
     for _, part in ipairs(parts) do
         local cf, size = part.CFrame, part.Size
         for xi = -1, 1, 2 do
@@ -606,24 +570,22 @@ local function getModelBoundsFromCache(parts)
             end
         end
     end
+
     if not onScreen then return nil end
     return Vector2.new(minX, minY), Vector2.new(maxX, maxY)
 end
 
--- central Trident update (throttled together with ESP main loop)
-local tridentLast = 0
-local tridentInterval = 1/20 -- 20Hz
-
-local TridentAimbotConn = nil
+-- Closest rig for aimbot
 local function getClosestRigInFOV()
     local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
     local best, bestDist = nil, Trident.FOV
-    for mdl, _ in pairs(Trident.Boxes) do
+    for mdl,_ in pairs(Trident.Boxes) do
         if mdl and mdl.Parent and mdl:FindFirstChild("Head") then
             local head = mdl.Head
             local pos, vis = Camera:WorldToViewportPoint(head.Position)
             if pos and vis then
-                local d = (Vector2.new(pos.X,pos.Y) - center).Magnitude
+                local screenVec = Vector2.new(pos.X, pos.Y)
+                local d = (screenVec - center).Magnitude
                 if d <= Trident.FOV and d < bestDist then
                     bestDist = d
                     best = mdl
@@ -634,37 +596,8 @@ local function getClosestRigInFOV()
     return best
 end
 
-local function startTridentAimbot()
-    if TridentAimbotConn then return end
-    TridentAimbotConn = RunService.Heartbeat:Connect(function()
-        if not Trident.AimbotEnabled then return end
-        if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
-        local target = getClosestRigInFOV()
-        if target and target:FindFirstChild("Head") then
-            local head = target.Head
-            if head then
-                if Trident.Smoothness and Trident.Smoothness > 0 then
-                    local camCF = Camera.CFrame
-                    local desired = CFrame.new(camCF.Position, head.Position)
-                    Camera.CFrame = camCF:Lerp(desired, clamp(Trident.Smoothness,0,0.99))
-                else
-                    Camera.CFrame = CFrame.new(Camera.CFrame.Position, head.Position)
-                end
-            end
-        end
-    end)
-end
-
-local function stopTridentAimbot()
-    if TridentAimbotConn then TridentAimbotConn:Disconnect() TridentAimbotConn = nil end
-end
-
--- apply and update Trident boxes from combined heartbeat loop (no separate RenderStepped)
-local function tridentUpdate(now, dt)
-    tridentLast = tridentLast + dt
-    if tridentLast < tridentInterval then return end
-    tridentLast = 0
-    -- ensure FOV circle centered
+-- Update loop (boxes only)
+local TridentConn = RunService.RenderStepped:Connect(function()
     if Trident.FOVCircle then
         pcall(function()
             local vs = Camera.ViewportSize
@@ -672,20 +605,18 @@ local function tridentUpdate(now, dt)
             Trident.FOVCircle.Radius = Trident.FOV
         end)
     end
-    -- detect new models (cheap: check top-level workspace children periodically)
+
     for _, mdl in ipairs(workspace:GetChildren()) do
         if mdl:IsA("Model") and mdl:FindFirstChild("Head") and not Trident.Boxes[mdl] then
             createTridentBox(mdl)
         end
     end
-    -- update boxes
+
     for mdl, data in pairs(Trident.Boxes) do
         if not (mdl and mdl.Parent and mdl:FindFirstChild("Head")) then
             removeTridentBox(mdl)
         else
-            local parts = Trident.ModelPartsCache[mdl]
-            if not parts then cacheModelParts(mdl); parts = Trident.ModelPartsCache[mdl] end
-            local tl, br = getModelBoundsFromCache(parts)
+            local tl, br = getModel2DBounds(mdl)
             if tl and br then
                 local w, h = br.X - tl.X, br.Y - tl.Y
                 pcall(function()
@@ -694,13 +625,47 @@ local function tridentUpdate(now, dt)
                     data.Box.Visible = Trident.ESPEnabled
                 end)
             else
-                pcall(function() data.Box.Visible = false end)
+                data.Box.Visible = false
             end
         end
     end
+end)
+
+-- Aimbot smoothing
+local function aimAtPositionSmooth(targetPos, smoothing)
+    local camCF = Camera.CFrame
+    local desired = CFrame.new(camCF.Position, targetPos)
+    if smoothing and smoothing > 0 then
+        Camera.CFrame = camCF:Lerp(desired, math.clamp(1-(1-smoothing),0,1))
+    else
+        Camera.CFrame = desired
+    end
 end
 
--- UI controls for Trident
+-- Aimbot loop
+local AimbotConn_Trident = nil
+local function startAimbot_Trident()
+    if AimbotConn_Trident then return end
+    AimbotConn_Trident = RunService.RenderStepped:Connect(function()
+        if not Trident.AimbotEnabled then return end
+        local holding = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        if not holding then return end
+        local targetModel = getClosestRigInFOV()
+        if targetModel and targetModel:FindFirstChild("Head") then
+            local head = targetModel.Head
+            if Trident.Smoothness and Trident.Smoothness > 0 then
+                aimAtPositionSmooth(head.Position, Trident.Smoothness)
+            else
+                Camera.CFrame = CFrame.new(Camera.CFrame.Position, head.Position)
+            end
+        end
+    end)
+end
+local function stopAimbot_Trident()
+    if AimbotConn_Trident then AimbotConn_Trident:Disconnect() AimbotConn_Trident = nil end
+end
+
+-- ===== UI Controls =====
 TridentTab:CreateToggle({
     Name = "Trident ESP",
     CurrentValue = false,
@@ -718,7 +683,7 @@ TridentTab:CreateToggle({
     Callback = function(val)
         Trident.AimbotEnabled = val
         if Trident.FOVCircle then pcall(function() Trident.FOVCircle.Visible = val end) end
-        if val then startTridentAimbot() else stopTridentAimbot() end
+        if val then startAimbot_Trident() else stopAimbot_Trident() end
     end
 })
 
@@ -729,7 +694,10 @@ TridentTab:CreateSlider({
     Suffix = "px",
     CurrentValue = Trident.FOV,
     Flag = "TridentFOV",
-    Callback = function(v) Trident.FOV = v; if Trident.FOVCircle then pcall(function() Trident.FOVCircle.Radius = v end) end end
+    Callback = function(v)
+        Trident.FOV = v
+        if Trident.FOVCircle then pcall(function() Trident.FOVCircle.Radius = v end) end
+    end
 })
 
 TridentTab:CreateSlider({
@@ -739,8 +707,20 @@ TridentTab:CreateSlider({
     Suffix = "",
     CurrentValue = Trident.Smoothness,
     Flag = "TridentSmooth",
-    Callback = function(v) Trident.Smoothness = v end
+    Callback = function(v)
+        Trident.Smoothness = v
+    end
 })
+
+-- Cleanup
+local function cleanupTrident()
+    if TridentConn then TridentConn:Disconnect() TridentConn = nil end
+    stopAimbot_Trident()
+    for mdl,_ in pairs(Trident.Boxes) do removeTridentBox(mdl) end
+    Trident.Boxes = {}
+    if Trident.FOVCircle and Trident.FOVCircle.Remove then pcall(function() Trident.FOVCircle:Remove() end) end
+end
+_G._RezyPX_TridentCleanup = cleanupTrident
 
 -- ===================================================================
 -- Optimized Trident Hitbox Expander + Transparency (apply only when toggled or slider changes)
